@@ -10,10 +10,8 @@ import (
 	"time"
 )
 
-// RunHeartbeatPoller periodically checks server health via A2S and collects metrics.
+// RunHeartbeatPoller periodically checks server health via A2S and publishes the heartbeat.
 // Call this only after AwaitServerReady() has returned.
-// Health/upness is determined by A2S responses — RCON metric failures are logged
-// but do not count as the server being down.
 // If A2S fails more than maxFails times in a row, UploadAndExit() is called.
 func RunHeartbeatPoller() {
 	const (
@@ -29,9 +27,6 @@ func RunHeartbeatPoller() {
 	for range ticker.C {
 		if isServerReady() {
 			consecutiveFails = 0
-			if err := metrics.CollectMetrics(); err != nil {
-				log.Printf("Metrics collection failed (server still up): %v", err)
-			}
 			redis.ServerHeartbeat()
 		} else {
 			consecutiveFails++

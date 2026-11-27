@@ -2,10 +2,13 @@ package metrics
 
 import (
 	"log"
+	"net/http"
 	"os"
 	"sidecar/internal/netinfo"
 	"sidecar/internal/state"
 	"strconv"
+	"sync"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/push"
@@ -14,7 +17,11 @@ import (
 var (
 	registry    = prometheus.NewRegistry()
 	pushgateway = os.Getenv("PUSHGATEWAY_URL")
+	pushClient  = &http.Client{Timeout: 5 * time.Second}
 	jobName     = "gameserver_sidecar"
+
+	pushMu  sync.Mutex
+	deleted bool
 
 	matchLabelNames  = []string{"server_url", "lobby_type"}
 	playerLabelNames = append(append([]string{}, matchLabelNames...), "steam_id", "asn", "country", "network_type")
@@ -45,7 +52,19 @@ func Start() {
 	go rttProber.run()
 }
 
-func CollectMetrics() error {
+const collectInterval = 2 * time.Second
+
+func RunCollector() {
+	ticker := time.NewTicker(collectInterval)
+	defer ticker.Stop()
+	for range ticker.C {
+		if err := collect(); err != nil {
+			log.Printf("Metrics collection failed: %v", err)
+		}
+	}
+}
+
+func collect() error {
 	if err := collectServerMetrics(); err != nil {
 		return err
 	}
@@ -58,19 +77,27 @@ func CollectMetrics() error {
 }
 
 func Delete() {
+	pushMu.Lock()
+	defer pushMu.Unlock()
+	deleted = true
 	if err := newPusher().Delete(); err != nil {
 		log.Printf("Failed to delete metrics: %v", err)
 	}
 }
 
 func pushMetrics() {
+	pushMu.Lock()
+	defer pushMu.Unlock()
+	if deleted {
+		return
+	}
 	if err := newPusher().Gatherer(registry).Push(); err != nil {
 		log.Printf("Failed to push metrics: %v", err)
 	}
 }
 
 func newPusher() *push.Pusher {
-	pusher := push.New(pushgateway, jobName)
+	pusher := push.New(pushgateway, jobName).Client(pushClient)
 	for k, v := range groupLabels() {
 		pusher = pusher.Grouping(k, v)
 	}
