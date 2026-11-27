@@ -34,6 +34,8 @@ var (
 	rttDesc  = prometheus.NewDesc("srcds_metrics_icmp_rtt_milliseconds", "ICMP echo round-trip time from the game server pod to the player address, in the unit of srcds_metrics_ping", playerLabelNames, nil)
 
 	players = register(&playerCollector{})
+
+	statusFields = regexp.MustCompile(`(?:[^\s"]+|"[^"]*")+`)
 )
 
 type playerSample struct {
@@ -124,8 +126,7 @@ func probeTargets(samples []playerSample) []netip.Addr {
 // parseStatusRow parses a single row of the `status` output.
 // Returns nil if it's not a valid player row (e.g. a bot).
 func parseStatusRow(row string) *PlayerMetric {
-	sep := regexp.MustCompile(`(?:[^\s"]+|"[^"]*")+`)
-	spaced := sep.FindAllString(row, -1)
+	spaced := statusFields.FindAllString(row, -1)
 	if len(spaced) < 7 {
 		// likely a bot or malformed row
 		return nil
@@ -145,7 +146,7 @@ func parseStatusRow(row string) *PlayerMetric {
 
 	username := strings.TrimSpace(row[usernameStart+1 : usernameEnd])
 	afterUsername := row[usernameEnd:]
-	spaced = sep.FindAllString(afterUsername, -1)
+	spaced = statusFields.FindAllString(afterUsername, -1)
 
 	if len(spaced) < 7 {
 		return nil
