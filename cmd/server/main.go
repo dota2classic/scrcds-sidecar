@@ -32,6 +32,7 @@ func main() {
 	}
 
 	go srcds.RunHeartbeatPoller()
+	go metrics.RunCollector()
 
 	redis.ServerStatus(true)
 
