@@ -3,20 +3,47 @@ package metrics
 import (
 	"log"
 	"os"
+	"sidecar/internal/netinfo"
 	"sidecar/internal/state"
 	"strconv"
-	"sync"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/push"
 )
 
 var (
-	registry     = prometheus.NewRegistry()
-	pushgateway  = os.Getenv("PUSHGATEWAY_URL")
-	jobName      = "gameserver_sidecar"
-	registerOnce sync.Once
+	registry    = prometheus.NewRegistry()
+	pushgateway = os.Getenv("PUSHGATEWAY_URL")
+	jobName     = "gameserver_sidecar"
+
+	matchLabelNames  = []string{"server_url", "lobby_type"}
+	playerLabelNames = append(append([]string{}, matchLabelNames...), "steam_id", "asn", "country", "network_type")
 )
+
+func register[C prometheus.Collector](c C) C {
+	registry.MustRegister(c)
+	return c
+}
+
+func newMatchGauge(name, help string) *prometheus.GaugeVec {
+	return register(prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name, Help: help}, matchLabelNames))
+}
+
+func matchLabelValues() []string {
+	return []string{
+		state.GlobalMatchInfo.ServerAddress,
+		strconv.Itoa(int(state.GlobalMatchInfo.LobbyType)),
+	}
+}
+
+func playerLabelValues(steamID string, network netinfo.Info) []string {
+	return append(matchLabelValues(), steamID, network.ASN, network.Country, network.NetworkType)
+}
+
+func Start() {
+	go loadNetworkDB()
+	go rttProber.run()
+}
 
 func CollectMetrics() error {
 	if err := collectServerMetrics(); err != nil {
@@ -26,75 +53,35 @@ func CollectMetrics() error {
 	if os.Getenv("FRAME_METRICS_ENABLED") == "true" {
 		collectFrameMetrics()
 	}
-	pushMetrics(getGroupLabels())
+	pushMetrics()
 	return nil
 }
 
-// Delete will delete all pushed metrics so that they don't continue indefinitely
 func Delete() {
-	pusher := push.New(pushgateway, jobName).Gatherer(nil) // nil because we’re deleting
-	for k, v := range getGroupLabels() {
-		pusher = pusher.Grouping(k, v)
-	}
-
-	if err := pusher.Delete(); err != nil {
+	if err := newPusher().Delete(); err != nil {
 		log.Printf("Failed to delete metrics: %v", err)
 	}
 }
 
-func getGroupLabels() map[string]string {
-	return map[string]string{
-		"jobName": "srcds-sidecar", "host": state.GlobalMatchInfo.Host,
-		"match_id": strconv.FormatInt(state.GlobalMatchInfo.MatchID, 10),
-		"pod_name": os.Getenv("POD_NAME"),
-	}
-}
-
-// PushMetrics Push all metrics to the Pushgateway
-func pushMetrics(groupLabels map[string]string) {
-	initMetrics()
-
-	pusher := push.New(pushgateway, jobName).Gatherer(registry)
-	for k, v := range groupLabels {
-		pusher = pusher.Grouping(k, v)
-	}
-
-	if err := pusher.Push(); err != nil {
+func pushMetrics() {
+	if err := newPusher().Gatherer(registry).Push(); err != nil {
 		log.Printf("Failed to push metrics: %v", err)
 	}
 }
 
-func getMetricLabels() []string {
-
-	labels := []string{
-		os.Getenv("POD_NAME"),
-		strconv.FormatInt(state.GlobalMatchInfo.MatchID, 10),
-		state.GlobalMatchInfo.ServerAddress,
-		strconv.Itoa(int(state.GlobalMatchInfo.LobbyType)),
+func newPusher() *push.Pusher {
+	pusher := push.New(pushgateway, jobName)
+	for k, v := range groupLabels() {
+		pusher = pusher.Grouping(k, v)
 	}
-	return labels
+	return pusher
 }
 
-// Register all metrics once
-func initMetrics() {
-	registerOnce.Do(func() {
-		registry.MustRegister(
-
-			// Server metrics
-			CpuGauge,
-			FpsGauge,
-			InGauge,
-			OutGauge,
-			PlayerCountGauge,
-			FrameWindowGauge, FrameMeanGauge, FrameP95Gauge, FrameP99Gauge,
-			FrameMaxGauge, FrameOverBudgetGauge,
-
-			// Player metrics
-			PingGauge,
-			LossGauge,
-
-			// Other metrics
-			LoadingTime,
-		)
-	})
+func groupLabels() map[string]string {
+	return map[string]string{
+		"jobName":  "srcds-sidecar",
+		"host":     state.GlobalMatchInfo.Host,
+		"match_id": strconv.FormatInt(state.GlobalMatchInfo.MatchID, 10),
+		"pod_name": os.Getenv("POD_NAME"),
+	}
 }
