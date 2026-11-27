@@ -1,7 +1,6 @@
 package metrics
 
 import (
-	"cmp"
 	"log"
 	"net/netip"
 	"os"
@@ -21,7 +20,7 @@ var (
 )
 
 func loadNetworkDB() {
-	db, err := netinfo.Load(cmp.Or(os.Getenv("IPDB_DIR"), "/ipdb"))
+	db, err := netinfo.Load(os.Getenv("IPDB_DIR"))
 	if err != nil {
 		log.Printf("Player network attribution degraded: %v", err)
 	}

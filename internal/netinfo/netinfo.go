@@ -49,6 +49,9 @@ type DB struct {
 
 func Load(dir string) (*DB, error) {
 	db := &DB{}
+	if dir == "" {
+		return db, errors.New("no IP database directory configured")
+	}
 	var errs []error
 	collect := func(err error) bool {
 		if err != nil {
