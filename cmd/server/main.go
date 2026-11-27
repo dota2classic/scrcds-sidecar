@@ -8,6 +8,7 @@ import (
 	"sidecar/internal/redis"
 	"sidecar/internal/s3"
 	"sidecar/internal/srcds"
+	"sidecar/internal/srcds/metrics"
 	"sidecar/internal/state"
 	"time"
 
@@ -20,6 +21,7 @@ func main() {
 	log.Println("IPv4 Forced")
 
 	state.InitGlobalState()
+	metrics.Start()
 	s3.InitS3Client()
 
 	redis.InitRedisClient()

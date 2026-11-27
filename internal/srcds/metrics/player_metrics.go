@@ -3,10 +3,14 @@ package metrics
 import (
 	"fmt"
 	"log"
+	"maps"
+	"net/netip"
 	"regexp"
 	rcon "sidecar/internal/srcds/rcon"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/prometheus/client_golang/prometheus"
 )
@@ -25,22 +29,51 @@ type PlayerMetric struct {
 }
 
 var (
-	PingGauge = prometheus.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name: "srcds_metrics_ping",
-			Help: "Ping per player",
-		},
-		[]string{"pod_name", "match_id", "server_url", "lobby_type", "steam_id"},
-	)
+	pingDesc = prometheus.NewDesc("srcds_metrics_ping", "Ping per player", playerLabelNames, nil)
+	lossDesc = prometheus.NewDesc("srcds_metrics_loss", "Packet loss per player", playerLabelNames, nil)
+	rttDesc  = prometheus.NewDesc("srcds_metrics_icmp_rtt_milliseconds", "ICMP echo round-trip time from the game server pod to the player address, in the unit of srcds_metrics_ping", playerLabelNames, nil)
 
-	LossGauge = prometheus.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name: "srcds_metrics_loss",
-			Help: "Packet loss per player",
-		},
-		[]string{"pod_name", "match_id", "server_url", "lobby_type", "steam_id"},
-	)
+	players = register(&playerCollector{})
+
+	statusFields = regexp.MustCompile(`(?:[^\s"]+|"[^"]*")+`)
 )
+
+type playerSample struct {
+	labels     []string
+	addr       netip.Addr
+	ping, loss float64
+}
+
+type playerCollector struct {
+	samples atomic.Pointer[[]playerSample]
+}
+
+func (c *playerCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- pingDesc
+	ch <- lossDesc
+	ch <- rttDesc
+}
+
+func (c *playerCollector) Collect(ch chan<- prometheus.Metric) {
+	samples := c.samples.Load()
+	if samples == nil {
+		return
+	}
+	rtts := rttProber.latest()
+	for _, s := range *samples {
+		emitGauge(ch, pingDesc, s.ping, s.labels)
+		emitGauge(ch, lossDesc, s.loss, s.labels)
+		if rtt, ok := rtts[s.addr]; ok {
+			emitGauge(ch, rttDesc, rtt, s.labels)
+		}
+	}
+}
+
+func emitGauge(ch chan<- prometheus.Metric, desc *prometheus.Desc, value float64, labels []string) {
+	if m, err := prometheus.NewConstMetric(desc, prometheus.GaugeValue, value, labels...); err == nil {
+		ch <- m
+	}
+}
 
 func collectPlayerMetrics() {
 	status, err := rcon.RunRconCommand("status")
@@ -57,22 +90,43 @@ func parseAndRecordPlayerMetrics(statusRaw string) {
 		log.Println("Error parsing status: ", err)
 		return
 	}
-
-	labels := getMetricLabels()
-
+	bySteamID := make(map[string]playerSample, len(stats))
 	for _, stat := range stats {
-		combinedLabels := append(labels, stat.SteamID)
-		LossGauge.WithLabelValues(combinedLabels...).Set(float64(stat.Loss))
-		PingGauge.WithLabelValues(combinedLabels...).Set(float64(stat.Ping))
+		addr := playerAddr(stat.Adr)
+		bySteamID[stat.SteamID] = playerSample{
+			labels: playerLabelValues(stat.SteamID, networkInfo(addr)),
+			addr:   addr,
+			ping:   float64(stat.Ping),
+			loss:   float64(stat.Loss),
+		}
 	}
+	samples := slices.Collect(maps.Values(bySteamID))
+	players.samples.Store(&samples)
+	rttProber.request(probeTargets(samples))
+}
 
+func playerAddr(adr string) netip.Addr {
+	addrPort, err := netip.ParseAddrPort(adr)
+	if err != nil {
+		return netip.Addr{}
+	}
+	return addrPort.Addr().Unmap()
+}
+
+func probeTargets(samples []playerSample) []netip.Addr {
+	targets := make([]netip.Addr, 0, len(samples))
+	for _, s := range samples {
+		if s.addr.Is4() && !slices.Contains(targets, s.addr) {
+			targets = append(targets, s.addr)
+		}
+	}
+	return targets
 }
 
 // parseStatusRow parses a single row of the `status` output.
 // Returns nil if it's not a valid player row (e.g. a bot).
 func parseStatusRow(row string) *PlayerMetric {
-	sep := regexp.MustCompile(`(?:[^\s"]+|"[^"]*")+`)
-	spaced := sep.FindAllString(row, -1)
+	spaced := statusFields.FindAllString(row, -1)
 	if len(spaced) < 7 {
 		// likely a bot or malformed row
 		return nil
@@ -92,7 +146,7 @@ func parseStatusRow(row string) *PlayerMetric {
 
 	username := strings.TrimSpace(row[usernameStart+1 : usernameEnd])
 	afterUsername := row[usernameEnd:]
-	spaced = sep.FindAllString(afterUsername, -1)
+	spaced = statusFields.FindAllString(afterUsername, -1)
 
 	if len(spaced) < 7 {
 		return nil

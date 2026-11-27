@@ -6,49 +6,14 @@ import (
 	"sidecar/internal/srcds/rcon"
 	"strconv"
 	"strings"
-
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 var (
-	CpuGauge = prometheus.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name: "srcds_metrics_cpu",
-			Help: "CPU usage of SRCDS process",
-		},
-		[]string{"pod_name", "match_id", "server_url", "lobby_type"},
-	)
-
-	FpsGauge = prometheus.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name: "srcds_metrics_fps",
-			Help: "Frames per second of SRCDS process",
-		},
-		[]string{"pod_name", "match_id", "server_url", "lobby_type"},
-	)
-
-	InGauge = prometheus.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name: "srcds_metrics_net_in",
-			Help: "Inbound network usage (bytes/sec)",
-		},
-		[]string{"pod_name", "match_id", "server_url", "lobby_type"},
-	)
-
-	OutGauge = prometheus.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name: "srcds_metrics_net_out",
-			Help: "Outbound network usage (bytes/sec)",
-		},
-		[]string{"pod_name", "match_id", "server_url", "lobby_type"},
-	)
-	PlayerCountGauge = prometheus.NewGaugeVec(
-		prometheus.GaugeOpts{
-			Name: "srcds_player_count",
-			Help: "Number of active players on the server",
-		},
-		[]string{"pod_name", "match_id", "server_url", "lobby_type"},
-	)
+	CpuGauge         = newMatchGauge("srcds_metrics_cpu", "CPU usage of SRCDS process")
+	FpsGauge         = newMatchGauge("srcds_metrics_fps", "Frames per second of SRCDS process")
+	InGauge          = newMatchGauge("srcds_metrics_net_in", "Inbound network usage (bytes/sec)")
+	OutGauge         = newMatchGauge("srcds_metrics_net_out", "Outbound network usage (bytes/sec)")
+	PlayerCountGauge = newMatchGauge("srcds_player_count", "Number of active players on the server")
 )
 
 // ServerMetrics represents server stats
@@ -80,7 +45,7 @@ func parseAndRecordSrcdsMetrics(statsRaw string) {
 		return
 	}
 
-	labels := getMetricLabels()
+	labels := matchLabelValues()
 
 	CpuGauge.WithLabelValues(labels...).Set(stats.CPU)
 	FpsGauge.WithLabelValues(labels...).Set(stats.FPS)
